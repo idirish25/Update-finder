@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   release:
@@ -85,6 +85,15 @@ jobs:
           path: release-bundle/
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish APK in GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.0 release-bundle/Update-Finder-release.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Update Finder v1.0.0" \
+            --notes "First signed release of Update Finder. Download Update-Finder-release.apk and install it on Android."
 
       - name: Remove temporary signing files
         if: always()
