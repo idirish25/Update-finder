@@ -62,7 +62,7 @@ class MainActivity : Activity() {
 
         queryInput = EditText(this).apply {
             hint = "Search app name (e.g. Firefox)"
-            singleLine = true
+            setSingleLine(true)
             textSize = 16f
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setBackgroundColor(0xFFFFFFFF.toInt())
