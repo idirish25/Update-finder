@@ -57,10 +57,23 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
-          keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$RUNNER_TEMP/signing-check.csr" >/dev/null
+          echo "Checking keystore password and file format..."
+          if ! keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD"; then
+            echo "::error::The restored keystore cannot be opened with ANDROID_KEYSTORE_PASSWORD. Check that the Base64 secret and store password belong to the same keystore."
+            exit 1
+          fi
+          echo "Checking key alias..."
+          if ! keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"; then
+            echo "::error::ANDROID_KEY_ALIAS does not exist in this keystore."
+            exit 1
+          fi
+          echo "Checking private-key password..."
+          if ! keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$RUNNER_TEMP/signing-check.csr"; then
+            echo "::error::ANDROID_KEY_PASSWORD cannot unlock the selected private key."
+            exit 1
+          fi
           rm -f "$RUNNER_TEMP/signing-check.csr"
-          echo "Release keystore, alias, store password, and key password validated."
+          echo "All release signing credentials validated."
 
       - name: Build signed release APK
         env:
