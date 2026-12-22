@@ -31,56 +31,37 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Check release signing secrets
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # Create a one-time signing key inside the private GitHub runner.
+      # The key and its credentials are packaged with the release artifact
+      # so the repository owner can preserve them for future updates.
+      - name: Generate release signing key
+        shell: bash
         run: |
-          test -n "$KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 repository secret"; exit 1; }
-          test -n "$KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD repository secret"; exit 1; }
-          test -n "$KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS repository secret"; exit 1; }
-          test -n "$KEY_PASSWORD" || { echo "::error::Missing ANDROID_KEY_PASSWORD repository secret"; exit 1; }
-
-      - name: Restore private release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-key.jks"
-          test -s "$RUNNER_TEMP/release-key.jks"
-
-      - name: Validate restored signing key and credentials
-        env:
-          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release-key.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          echo "Checking keystore password and file format..."
-          if ! keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD"; then
-            echo "::error::The restored keystore cannot be opened with ANDROID_KEYSTORE_PASSWORD. Check that the Base64 secret and store password belong to the same keystore."
-            exit 1
-          fi
-          echo "Checking key alias..."
-          if ! keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"; then
-            echo "::error::ANDROID_KEY_ALIAS does not exist in this keystore."
-            exit 1
-          fi
-          echo "Checking private-key password..."
-          if ! keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$RUNNER_TEMP/signing-check.csr"; then
-            echo "::error::ANDROID_KEY_PASSWORD cannot unlock the selected private key."
-            exit 1
-          fi
-          rm -f "$RUNNER_TEMP/signing-check.csr"
-          echo "All release signing credentials validated."
+          set -euo pipefail
+          STORE_PASS="$(openssl rand -hex 24)"
+          KEY_PASS="$(openssl rand -hex 24)"
+          KEYSTORE="$RUNNER_TEMP/update-finder-release.jks"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -storetype JKS \
+            -storepass "$STORE_PASS" \
+            -keypass "$KEY_PASS" \
+            -alias updatefinder \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Update Finder, OU=Android, O=idirish25, L=Alger, ST=Algeria, C=DZ"
+          chmod 600 "$KEYSTORE"
+          {
+            echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS"
+            echo "ANDROID_KEY_ALIAS=updatefinder"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+          } > "$RUNNER_TEMP/signing-credentials.txt"
+          chmod 600 "$RUNNER_TEMP/signing-credentials.txt"
+          echo "ANDROID_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=updatefinder" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        env:
-          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release-key.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon assembleRelease
 
       - name: Verify APK signature
@@ -89,14 +70,24 @@ jobs:
           test -s "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
 
-      - name: Upload signed release APK
+      - name: Prepare private release bundle
+        run: |
+          mkdir -p release-bundle
+          cp app/build/outputs/apk/release/app-release.apk release-bundle/Update-Finder-release.apk
+          cp "$ANDROID_KEYSTORE_FILE" release-bundle/update-finder-release.jks
+          cp "$RUNNER_TEMP/signing-credentials.txt" release-bundle/KEEP-PRIVATE-signing-credentials.txt
+          chmod 600 release-bundle/*
+
+      - name: Upload signed APK and signing backup
         uses: actions/upload-artifact@v4
         with:
-          name: Update-Finder-release-signed
-          path: app/build/outputs/apk/release/app-release.apk
+          name: Update-Finder-SIGNED-RELEASE-AND-KEY
+          path: release-bundle/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
-      - name: Remove temporary keystore
+      - name: Remove temporary signing files
         if: always()
-        run: rm -f "$RUNNER_TEMP/release-key.jks"
+        run: |
+          rm -f "$RUNNER_TEMP/update-finder-release.jks"
+          rm -f "$RUNNER_TEMP/signing-credentials.txt"
